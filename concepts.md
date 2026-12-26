@@ -4,7 +4,9 @@ C++ concepts quick reference
 This document is a collection of design guidelines for C++ concepts and design guidelines for classes and algorithms using concepts. It is intended to be used as a quick reference when designing new concepts/classes/algorithms or refactoring old ones.
 For brevity and simplicity of use, it does not discuss at length the *whys* of the guidelines, but instead presents references to further reading about the subject.
 
-The guidelines cover C++20.
+The guidelines cover C++20 and C++23. Where concepts aren't available, notes give the alternatives for C++98 to C++17. C++26 isn't published yet and isn't covered.
+
+Where advice depends on the version of the standard, notes that start with "Since" or "Until" give it for each version, newest first. "Since C++20" includes C++20, and "until C++20" means any version before C++20.
 
 
 Concept definitions
@@ -18,7 +20,7 @@ Concepts are defined as compile-time boolean expressions.
     concept Any = true;
     
     template <typename T>
-    concept Wip = "Requirements documented here as a string literal pending implementation";
+    concept Wip = true; // Requirements documented here pending implementation
 
 A *requires-expression* can be used inside a concept to express syntactic requirements on template arguments. There are four types of requirements. It can also be used as a standalone compile-time predicate.
 
@@ -44,7 +46,7 @@ A *requires-expression* can be used inside a concept to express syntactic requir
     // Compound requirements
     template <typename T>
     concept C2 = requires (T x) {
-        {*x} -> typename T::inner; // requires *x is a valid expression and is implicitly convertible to typename T::inner
+        {*x} -> std::convertible_to<typename T::inner>; // requires *x is a valid expression and is convertible to typename T::inner
         {g(x)} noexcept; // requires g(x) is a valid expression and that g(x) is non-throwing
     };
     
@@ -82,40 +84,48 @@ Template parameter types can be constrained to satisfy concepts. There are three
     template <Sortable C>
     void sort(C& container);
     
-    // Abberviated form, replacing template declaration
-    void sort(Sortable& container);
+    // Abbreviated form, replacing template declaration
+    void sort(Sortable auto& container);
 
-The `auto` keyword can also be used to describe a completely unconstrained parameter. Note that the semantics differ from when a named concept is defined. [Stroustrup17](#Stroustrup17)
-§7.1
+The `auto` keyword can also be used to describe a completely unconstrained parameter. [Stroustrup17](#Stroustrup17) §7.1
+Each `auto` is deduced separately, with or without a concept in front of it. Name the template parameter if two parameters must have the same type.
 
 **Example:**
 
-    concept bool Any = true; // Every type is an any
+    template <typename T>
+    concept Any = true; // Every type is an Any
     
-    void f(Any x, Any y); // x and y must take the same type
-    void g(auto x, auto y); // x and y can be of different type
+    void f(Any auto x, Any auto y); // x and y can be of different types
+    void g(auto x, auto y);         // Same as f
+    
+    template <Any T>
+    void h(T x, T y);               // x and y must be of the same type
 
-In pre-C++20 code, aliasing the `requires` keyword with a variadic macro, or using `#define` to alias the `typename` keyword, provides easy ways to declare template constraints in anticipation of compiler support for the first two forms, treating them as documentation. [Stroustrup17](#Stroustrup17) §5.6
+Code that must also compile without concepts can only approximate these forms:
+
+- **Since C++20:** Write real constraints. `requires` and `concept` are keywords, so macros with those names are no longer allowed.
+- **Since C++11, until C++20:** Use `std::enable_if` to get a rough equivalent of concept-based overloading. A variadic macro named `requires` can declare constraints as documentation, in anticipation of compiler support. [Stroustrup17](#Stroustrup17) §5.6, [CoreGuidelines](#CoreGuidelines) [T.48](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-concept-def)
+- **Until C++11:** There is no `std::enable_if`. Use `#define` to alias the `typename` keyword with the name of a concept, which also only serves as documentation. [Stroustrup17](#Stroustrup17) §5.6
 
 **Example:**
 
-    #ifndef CONCEPTS_AVAILABLE
-    #ifdef ALTERNATIVE_1
+    // C++20 version
+    template <typename C>
+        requires (Sortable<C>)
+    void sort(C& container);
+    
+    // C++11 version
     #define requires(...)
-    #elseif ALTERNATIVE_2
-    #define requires //
-    #endif
-    #endif
     
-    #ifndef CONCEPTS_AVAILABLE
-    #ifdef PRE_CPP11
+    template <typename C>
+        requires (Sortable<C>) // Not checked
+    void sort(C& container);
+    
+    // C++98 version
     #define Sortable typename
-    #elseif POST_CPP11
-    #define Sortable auto
-    #endif
-    #endif
-
-To get a rough equivalent of concept-based overloading, `enable_if` can be used.
+    
+    template <Sortable C> // Not checked
+    void sort(C& container);
 
 Constraints can also be used with member functions.
 
@@ -123,11 +133,12 @@ Constraints can also be used with member functions.
 
     template <Object T, Allocator A>
     class vector {
-        requires equality_comparable_with<T>
-            bool operator==(const vector& x) const;
+    public:
+        bool operator==(const vector& x) const
+            requires std::equality_comparable<T>;
     
-        requires Totally_ordered<T>
-            bool operator<(const vector& x) const;
+        bool operator<(const vector& x) const
+            requires std::totally_ordered<T>;
     };
 
 Multi-type constraints can easily be expressed using explicit form with conjunctions or shorthand constraint form with implicit conjunction: [Sutton13](#Sutton13) §2.1.1
@@ -136,11 +147,11 @@ Multi-type constraints can easily be expressed using explicit form with conjunct
 
     // Explicit form
     template <typename S, typename T>
-        requires Sequence<S> && equality_comparable_with<T, Value_type<S>>
+        requires Sequence<S> && std::equality_comparable_with<T, Value_type<S>>
     Iterator_type<S> find(S&& sequence, const T& value);
     
     // Shorthand form
-    template <Sequence S, equality_comparable_with<Value_Type<S>> T>
+    template <Sequence S, std::equality_comparable_with<Value_type<S>> T>
     Iterator_type<S> find(S&& sequence, const T& value);
 
 
@@ -155,13 +166,13 @@ Roughly speaking, C++ considers one function to be "better" than another using t
 
 In other words, constraints act as a tie-breaker for the usual overloading rules in C++. The ordering of constraints (more constrained) is essentially determined by the comparing sets of requirements for each template to determine if one is a strict superset of another.
 
-If the difference between two concepts is purely semantic, overload resolution may still be ambiguous. This is the case for example with the standard `invocable` and `regular_invocable` concepts. To express that such a concept is a more constrained concept, traditional tag dispatch (associating a tag class, i.e. an empty class in an inheritance hierarchy) with types for the purpose of selecting appropriate overloads can be used.
+If the difference between two concepts is purely semantic, overload resolution may still be ambiguous. This is the case for example with the standard `invocable` and `regular_invocable` concepts. To express that such a concept is a more constrained concept, traditional tag dispatch (associating a tag class, i.e. an empty class in an inheritance hierarchy) with types for the purpose of selecting appropriate overloads can be used. [CoreGuidelines](#CoreGuidelines) [T.24](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-tag)
 
 **Example:**
 
     // Ambiguous
     template <typename T>
-    concept Less_general = Most_general<T> && "has different semantics";
+    concept Less_general = Most_general<T>; // Has different semantics
     
     // More constrained
     template <typename T>
@@ -169,7 +180,7 @@ If the difference between two concepts is purely semantic, overload resolution m
         Most_general<T> &&
         requires {
             typename semantic_category_t<T>;
-            requires derived_from<T, less_general_tag>;
+            requires std::derived_from<semantic_category_t<T>, less_general_tag>;
         };
 
 Alternative solutions include using an associated type trait, variable template, or even an extra operation.
@@ -185,12 +196,12 @@ Alternative solutions include using an associated type trait, variable template,
     template <typename T>
     concept Less_general = Most_general<T> && is_less_general_v<T>;
 
-Require only essential properties in a template's concepts. Requiring every operation used to be listed among the requirements makes the interface unstable. [Sutter17](#Sutter17) §T.41
+Require only essential properties in a template's concepts. Requiring every operation used to be listed among the requirements makes the interface unstable. [CoreGuidelines](#CoreGuidelines) [T.41](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-essential)
 
 
 ### Matching types to concepts
 
-To match types to concepts, `static_assert` that the desired concept matches. [Stroustrup17](#Stroustrup17) §5.5
+To match types to concepts, `static_assert` that the desired concept matches. [Stroustrup17](#Stroustrup17) §5.5, [CoreGuidelines](#CoreGuidelines) [T.150](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-check-class)
 
 **Example:**
 
@@ -200,7 +211,7 @@ To match types to concepts, `static_assert` that the desired concept matches. [S
     static_assert(Someone_elses_number<My_number>);
     
     class My_container { /* ... */ };
-    static_assert(Random_access_iterator<My_container::iterator>);
+    static_assert(std::random_access_iterator<My_container::iterator>);
 
 
 Concept description mechanisms
@@ -221,21 +232,28 @@ In C++, type attributes can be implemented with *traits classes*, specialized fo
 
 **Example:**
 
+    // C++11 version
     template <typename T>
     struct zero_value {
-        static const T value = 0;
+        static constexpr T value = 0;
     };
     
-    // Convenience notation using value templates (C++14)
+    // C++98 version
     template <typename T>
-    constexpr auto Zero = zero_value<T>::value;
+    struct zero_value {
+        static const T value = 0; // Only works for integral types
+    };
     
-    // Convenience notation using macro (C++98)
-    #define Zero(T) zero_value<T>::value
+    // C++14 version
+    template <typename T>
+    constexpr auto Zero = zero_value<T>::value; // Convenience notation using variable templates
+    
+    // C++98 version
+    #define Zero(T) zero_value<T>::value // Convenience notation using macro
 
 ### Type functions
 
-A *type function* is a mapping from a type to an affiliated type. Examples of type functions is a function that given a `*T`, returns the type `T`. In C++, type functions are implemented by *traits classes*, specialized for each particular type where necessary.
+A *type function* is a mapping from a type to an affiliated type. An example of a type function is a function that given a `T*`, returns the type `T`. In C++, type functions are implemented by *traits classes*, specialized for each particular type where necessary.
 
 **Example:**
 
@@ -244,17 +262,17 @@ A *type function* is a mapping from a type to an affiliated type. Examples of ty
         typedef T type;
     };
     
-    // Convenience notation using alias templates (C++11)
+    // C++11 version
     template <typename T>
-    using ValueType = typename value_type<T>::type;
+    using ValueType = typename value_type<T>::type; // Convenience notation using alias templates
     
-    // Convenience notation using macro (C++98)
-    #define ValueType(T) typename value_type<T>::type
+    // C++98 version
+    #define ValueType(T) typename value_type<T>::type // Convenience notation using macro
 
 
 ### Type constructors
 
-A *type constructor* is a mechanism for creating a new type from one or more existing types. Examples of type constructors in C++ are the `*` (pointer) operator, `struct`, which is a n-ary type constructor, and `std::pair`, which returns a structure of two members.
+A *type constructor* is a mechanism for creating a new type from one or more existing types. Examples of type constructors in C++ are the `*` (pointer) operator, `struct`, which is an n-ary type constructor, and `std::pair`, which returns a structure of two members.
 
 **Example:**
 
@@ -276,9 +294,9 @@ A *type constructor* is a mechanism for creating a new type from one or more exi
 Concept design guidelines
 -------------------------
 
-Ideally, a concept represents a fundamental concept in some domain, hence the name "concept". A concept has semantics; it means something; it is not just a set of unrelated operations and types. Avoid "concepts" without meaningful semantics. [Stroustrup17](#Stroustrup17) §5, [Sutter17](#Sutter17) §T.20
+Ideally, a concept represents a fundamental concept in some domain, hence the name "concept". A concept has semantics; it means something; it is not just a set of unrelated operations and types. Avoid "concepts" without meaningful semantics. [Stroustrup17](#Stroustrup17) §5, [CoreGuidelines](#CoreGuidelines) [T.20](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-low)
 
-Specify axioms for concepts. Expressing its semantics in an informal, semi-formal, or formal way makes the concept comprehensible to readers and the effort to express it can catch conceptual errors. In general, axioms are not provable, and when they are the proof is often beyond the capability of a compiler. An axiom may not be general, but the template writer may assume that it holds for all inputs actually used (similar to a precondition). [Sutter17](#Sutter17) §T.22
+Specify axioms for concepts. Expressing its semantics in an informal, semi-formal, or formal way makes the concept comprehensible to readers and the effort to express it can catch conceptual errors. In general, axioms are not provable, and when they are the proof is often beyond the capability of a compiler. An axiom may not be general, but the template writer may assume that it holds for all inputs actually used (similar to a precondition). [CoreGuidelines](#CoreGuidelines) [T.22](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-axiom)
 
 **Example:**
 
@@ -286,20 +304,20 @@ Specify axioms for concepts. Expressing its semantics in an informal, semi-forma
     // The operators +, -, *, and / for a number are assumed to follow the usual mathematical rules
     // axiom(T a, T b) { a + b == b + a; a - a == 0; a * (b + c) == a * b + a * c; /*...*/ }
     concept Number = requires (T a, T b) {
-        {a + b} -> T;   // the result of a + b is convertible to T
-        {a - b} -> T;
-        {a * b} -> T;
-        {a / b} -> T;
-    }
+        {a + b} -> std::convertible_to<T>;   // the result of a + b is convertible to T
+        {a - b} -> std::convertible_to<T>;
+        {a * b} -> std::convertible_to<T>;
+        {a / b} -> std::convertible_to<T>;
+    };
 
 Avoid "single property concepts". People sometimes get into trouble defining something like this: [Stroustrup17](#Stroustrup17) §5.1
 
     template <typename T>
-    concept Addable = requires (T a, T b) { { a + b } -> T; };
+    concept Addable = requires (T a, T b) { { a + b } -> std::convertible_to<T>; };
 
-`Addable` is not a suitable concept for general use, it does not represent a fundamental user-level concept. If `Addable`, why not `Subtractable`? (`std::string` is not `Subtractable`, but `int*` is).
+`Addable` is not a suitable concept for general use, it does not represent a fundamental user-level concept. If `Addable`, why not `Subtractable`? (`std::string` is not `Subtractable`, but `int*` is). [CoreGuidelines](#CoreGuidelines) [T.20](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-low)
 
-The first step to design a good concept is to consider what is a complete (necessary and sufficient) set of properties (operations, types, etc.) to match the domain concept, taking into account the semantics of that domain concept. [Stroustrup17](#Stroustrup17) §5.2, [Sutter17](#Sutter17) §T.21
+The first step to design a good concept is to consider what is a complete (necessary and sufficient) set of properties (operations, types, etc.) to match the domain concept, taking into account the semantics of that domain concept. [Stroustrup17](#Stroustrup17) §5.2, [CoreGuidelines](#CoreGuidelines) [T.21](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-complete)
 
 A standard generic programming technique has been to specify the requirements of an algorithm to be the absolute minimum. This is not what we do to design the most useful concepts. That kind of design leads to programs where:
 - Every algorithm has its own requirements (a variety that we cannot easily remember).
@@ -310,17 +328,17 @@ In this direction lies chaos. Thus, the ideal is not "minimal requirements" but 
 To design good concepts and to use concepts well, remember that an implementation isn't a specification - someday, someone is likely to want to improve the implementation and ideally that is done without affecting the interface. Often, we cannot change an interface because doing so would break user code.
 To write maintainable and widely usable code we aim for semantic coherence, rather than minimalism for each concept and algorithm in isolation. [Stroustrup17](#Stroustrup17) §5.3
 
-Concepts that are too simple for general use and/or lack a clear semantics can also be used as building blocks for more complete concepts.
+Concepts that are too simple for general use and/or lack a clear semantics can also be used as building blocks for more complete concepts. [CoreGuidelines](#CoreGuidelines) [T.20](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-low)
 Sometimes, we call such overly simple or incomplete concepts "constraints" to distinguish them from the "real concepts". [Stroustrup17](#Stroustrup17) §5.4
 
-In the rare case where two concepts are identical syntactically but differ semantically, either disambiguate them by adding an operation or a member type or use a traits class in the implementation of operations on them. [Stroustrup17](#Stroustrup17) §8.5, [Sutter17](#Sutter17) §T.24
+In the rare case where two concepts are identical syntactically but differ semantically, either disambiguate them by adding an operation or a member type or use a traits class in the implementation of operations on them. [Stroustrup17](#Stroustrup17) §8.5, [CoreGuidelines](#CoreGuidelines) [T.24](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-tag)
 
-Avoid complementary constraints. Functions with complementary requirements expressed using negation are brittle. [Sutter17](#Sutter17) §T.25
+Avoid complementary constraints. Functions with complementary requirements expressed using negation are brittle. [CoreGuidelines](#CoreGuidelines) [T.25](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-not)
 
 **Example:**
 
     template <typename T>
-        requires !C<T> // bad
+        requires (!C<T>) // bad
     void f();
     
     template <typename T>
@@ -341,12 +359,12 @@ Sometimes it is a good idea to avoid constraining class templates with concepts,
 
     template <std::regular T>
     class BadVector {
-        T* data:
+        T* data;
     };
     
     template <typename T>
     class GoodVector {
-        T* data:
+        T* data;
     };
     
     class TreeNode {
@@ -365,9 +383,11 @@ As a consequence of this, concept checks like `std::copyable<std::vector<T>>` wi
 Concept definitions
 -------------------
 
-The concepts presented in this section are standardized and thus should not be user-implemented. They merely serve to illustrate some useful implementation techniques.
+The concepts presented in this section are standardized and thus should not be user-implemented. They merely serve to illustrate some useful implementation techniques. [CoreGuidelines](#CoreGuidelines) [T.11](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-std-concepts)
 
-The concept definitions consist of *requirements*, which express syntax and must be checked by the compiler, and *axioms*, which express semantics and must not be checked by the compiler.
+The concept definitions consist of *requirements*, which express syntax and are checked by the compiler, and *axioms*, which express semantics and can't be checked by the compiler. A type *satisfies* a concept if it meets the requirements, and *models* the concept if it also meets the axioms.
+
+The C++ definitions are those of the standard. They are the same in C++20 and C++23, except for `equality_comparable_with`. Names without `std::` are defined in this section. Some of the requirements and axioms come from an earlier design [Stroustrup12](#Stroustrup12) and aren't part of the standard concepts. These are marked as background.
 
 
 ### Language concepts
@@ -377,24 +397,24 @@ Language concepts are intrinsic to the C++ programming language. [Stroustrup12](
 
 ##### swappable
 
-`swappable` and `swappapble_with` demonstrates symmetric treatment of two similar types.
+`swappable` and `swappable_with` demonstrate symmetric treatment of two similar types.
 
-**C++ Defintion:**
+**C++ definition:**
 
     template <class T>
     concept swappable =
         requires (T& a, T& b) {
-            ranges::swap(a, b);
+            std::ranges::swap(a, b);
         };
     
     template <class T, class U>
     concept swappable_with =
-        common_reference_with<T, U> &&
+        std::common_reference_with<T, U> &&
         requires (T&& t, U&& u) {
-            ranges::swap(std::forward<T>(t), std::forward<T>(t));
-            ranges::swap(std::forward<U>(u), std::forward<U>(u));
-            ranges::swap(std::forward<T>(t), std::forward<U>(u));
-            ranges::swap(std::forward<U>(u), std::forward<T>(t));
+            std::ranges::swap(std::forward<T>(t), std::forward<T>(t));
+            std::ranges::swap(std::forward<U>(u), std::forward<U>(u));
+            std::ranges::swap(std::forward<T>(t), std::forward<U>(u));
+            std::ranges::swap(std::forward<U>(u), std::forward<T>(t));
         };
 
 
@@ -405,12 +425,12 @@ The following concepts classify fundamental types. Their semantics are fully des
 
 ##### integral
 
-The `integral` concept is simply defined by the type trait `is_integral<T>`.
+The `integral` concept is simply defined by the type trait `is_integral_v<T>`.
 
 **C++ definition:**
 
     template <class T>
-    concept integral = std::is_integral<T>::value;
+    concept integral = std::is_integral_v<T>;
 
 **Example:**
 
@@ -433,7 +453,7 @@ The `signed_integral` concept adds the `is_signed_v<T>` requirement.
     signed_integral<int>          // is true
     signed_integral<signed int>   // is true
     signed_integral<unsigned int> // is false
-    signed_integral<double>       // is true
+    signed_integral<double>       // is false
 
 
 ##### unsigned_integral
@@ -455,12 +475,12 @@ The `unsigned_integral` concept is defined in terms of the `integral` and `signe
 
 #### Type relations
 
-The following concpets describe relationships between types.
+The following concepts describe relationships between types.
 
 
 ##### same_as
 
-The `same_as` concept is built-in to the language, described by the standard library type `is_same`. For two types `T` and `U`, `Same<T, U>` is true iff `T` and `U` denote exactly the same type after elimination of aliases. For the purposes of constraint checking, `same_as<T, U>` implies `same_as<U, T>`.
+The `same_as` concept is a library concept, defined by the type trait `is_same_v<T, U>`. For two types `T` and `U`, `same_as<T, U>` is true iff `T` and `U` denote exactly the same type after elimination of aliases. For the purposes of constraint checking, `same_as<T, U>` implies `same_as<U, T>`. This is why the definition checks the helper concept in both directions.
 
 **C++ definition:**
 
@@ -469,7 +489,7 @@ The `same_as` concept is built-in to the language, described by the standard lib
         template <class T, class U>
         concept same_helper = std::is_same_v<T, U>;
     }
- 
+    
     template <class T, class U>
     concept same_as = detail::same_helper<T, U> && detail::same_helper<U, T>;
 
@@ -477,56 +497,61 @@ The `same_as` concept is built-in to the language, described by the standard lib
 
     using Pi = int*;
     using I = int;
-    same_as<Pi, I> // is false
+    same_as<Pi, I>  // is false
     same_as<Pi, I*> // is true
 
 
 ##### convertible_to
 
-The `convertible_to` concept expresses the requirement that a type `T` can be implicitly converted to a `U`.
+The `convertible_to` concept expresses the requirement that a type `From` can be converted to a type `To`, both implicitly and explicitly, and that both conversions give equal results.
 
 **C++ definition:**
 
-    // Requires-expression uses a function parameter to be able to work with most C++ types
     template <class From, class To>
     concept convertible_to =
         std::is_convertible_v<From, To> &&
-        requires(std::add_rvalue_reference_t<From>(&f)()) {
-            static_cast<To>(f());
+        requires {
+            static_cast<To>(std::declval<From>());
         };
 
 **Example:**
 
     convertible_to<double, int>             // is true: int i = 2.7; (ok)
     convertible_to<double, complex<double>> // is true: complex<double> d = 3.14; (ok)
-    convertible_to<complex<double>, double> // is false: double d = complex<double>2,3 (error)
+    convertible_to<complex<double>, double> // is false: double d = complex<double>{2, 3}; (error)
     convertible_to<int, int>                // is true: a type is convertible to itself
     convertible_to<Derived, Base>           // is true: derived types can be converted to base types
 
 
 ##### common_with
 
-The `common_with` concept expresses that two types `T` and `U` can both be unambiguously converted to a third type `C`, i.e. they share a *common type*. `C` can be the same type as `T` and `U` or it can be a different type:
+The `common_with` concept expresses that two types `T` and `U` can both be explicitly converted to a third type `C`, i.e. they share a *common type*. `C` can be the same type as `T` or `U` or it can be a different type:
 
     requirement: std::common_type_t<T, U> (alias for the standard type trait std::common_type<T, U>::type)
-    axiom: eq(t1, t2) <=> eq(C{t1}, C{t2})
-    axiom: eq(u1, u2) <=> eq(C{u1}, C{u2})
+    requirement: static_cast<C>(t) (explicit conversion of a T)
+    requirement: static_cast<C>(u) (explicit conversion of a U)
+    axiom: eq(t1, t2) <=> eq(C(t1), C(t2))
+    axiom: eq(u1, u2) <=> eq(C(u1), C(u2))
+
+`const T&` and `const U&` must also have a common reference type, which in turn has one with `C&`.
 
 **C++ definition:**
 
     template <class T, class U>
     concept common_with =
-        same_as<common_type_t<T, U>, std::common_type_t<U, T>> &&
-        convertible_to<T, std::common_type_t<T, U>> &&
-        convertible_to<U, std::common_type_t<T, U>> &&
-        common_reference_with<
-            add_lvalue_reference_t<const T>,
-            add_lvalue_reference_t<const U>> &&
-        common_reference_with<
-            add_lvalue_reference_t<std::common_type_t<T, U>>,
-            common_reference_t<
-                add_lvalue_reference_t<const T>,
-                add_lvalue_reference_t<const U>>>;
+        same_as<std::common_type_t<T, U>, std::common_type_t<U, T>> &&
+        requires {
+            static_cast<std::common_type_t<T, U>>(std::declval<T>());
+            static_cast<std::common_type_t<T, U>>(std::declval<U>());
+        } &&
+        std::common_reference_with<
+            std::add_lvalue_reference_t<const T>,
+            std::add_lvalue_reference_t<const U>> &&
+        std::common_reference_with<
+            std::add_lvalue_reference_t<std::common_type_t<T, U>>,
+            std::common_reference_t<
+                std::add_lvalue_reference_t<const T>,
+                std::add_lvalue_reference_t<const U>>>;
 
 Users are free to specialize `common_type` when at least one parameter is a user-defined type. Those specializations are considered by the `common_with` concept.
 
@@ -545,14 +570,16 @@ Foundational concepts form the basis of a style of programming or are needed to 
 
 ##### boolean-testable
 
-The `boolean-testable` concept describes the requirements on a type that is used in Boolean contexts. It is an *exposition-only* concept, allowing implementers to provide an alternative implementation of
+The `boolean-testable` concept describes the requirements on a type that is used in Boolean contexts: it must be convertible to `bool`, and the operators `!`, `&&`, and `||` must keep their usual meaning. The compiler only checks the conversion and `!`.
+
+It is an *exposition-only* concept: the name is only used to describe the standard library, so programs can't refer to it and implementers are free to provide it in another way. The names beginning with `__` below stand for such concepts. Names like that are reserved for the implementation.
 
 **C++ definition:**
 
     // exposition only
     template <class B>
     concept __boolean_testable_impl =
-        std::convertible_to<B, bool>;
+        convertible_to<B, bool>;
     
     // exposition only
     template <class B>
@@ -568,22 +595,22 @@ The `boolean-testable` concept describes the requirements on a type that is used
 The ability to compare objects for equality is described by the
 `equality_comparable` and `equality_comparable_with` concepts:
 
-    requirement: bool a == b (expression convertible to bool)
-    requirement: bool a != b (expression convertible to bool)
+    requirement: a == b (result is boolean-testable)
+    requirement: a != b (result is boolean-testable)
     axiom: a == b <=> eq(a, b) (specification of equality)
     axiom: (equivalence relation)
         a == a (reflexive)
         a == b => b == a (symmetric)
-        a == b && b == c <=> a == c (transitive)
+        a == b && b == c => a == c (transitive)
     axiom: a != b <=> !(a == b) (complement)
 
 where the `eq(a, b)` function implies that `a` and `b` represent the same abstract entity (not necessarily representational or member-wise equality). Examples from the standard library include: [Stroustrup12](#Stroustrup12) §3.1.1
 
 - Two tuples are equal iff they have the same number of sub-objects and all of their sub-objects compare equal using `==`.
-- Two vectors are equal iff they have the same size and contain the same elements as if compared using the `equal` algorithm (which compares using `==`.
+- Two vectors are equal iff they have the same size and contain the same elements as if compared using the `equal` algorithm (which compares using `==`).
 - Two complex numbers are equal iff they have equal real and imaginary components.
 
-Let `t` and `u` be objects of types `T` and `U`. `WeaklyEqualityComparable<T, U>` is satisfied iff:
+Both are built on the exposition-only concept `__weakly_equality_comparable_with<T, U>`, which only checks that the four comparisons below are valid. In addition, for objects `t` and `u` of types `T` and `U`:
 
 - `t == u`, `u == t`, `t != u`, and `u != t` have the same domain.
 - `bool(u == t) == bool(t == u)`.
@@ -593,9 +620,9 @@ Let `t` and `u` be objects of types `T` and `U`. `WeaklyEqualityComparable<T, U>
 **C++ definition:**
 
     // exposition only
-    template<class T, class U>
+    template <class T, class U>
     concept __weakly_equality_comparable_with =
-        requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
+        requires (const std::remove_reference_t<T>& t, const std::remove_reference_t<U>& u) {
             { t == u } -> __boolean_testable;
             { t != u } -> __boolean_testable;
             { u == t } -> __boolean_testable;
@@ -605,6 +632,35 @@ Let `t` and `u` be objects of types `T` and `U`. `WeaklyEqualityComparable<T, U>
     template <class T>
     concept equality_comparable = __weakly_equality_comparable_with<T, T>;
     
+    // C++23 version
+    // exposition only
+    template <class T, class U, class C = std::common_reference_t<const T&, const U&>>
+    concept __comparison_common_type_with_impl =
+        same_as<
+            std::common_reference_t<const T&, const U&>,
+            std::common_reference_t<const U&, const T&>> &&
+        requires {
+            requires convertible_to<const T&, const C&> || convertible_to<T, const C&>;
+            requires convertible_to<const U&, const C&> || convertible_to<U, const C&>;
+        };
+    
+    // exposition only
+    template <class T, class U>
+    concept __comparison_common_type_with =
+        __comparison_common_type_with_impl<std::remove_cvref_t<T>, std::remove_cvref_t<U>>;
+    
+    template <class T, class U>
+    concept equality_comparable_with =
+        equality_comparable<T> &&
+        equality_comparable<U> &&
+        __comparison_common_type_with<T, U> &&
+        equality_comparable<
+            std::common_reference_t<
+                const std::remove_reference_t<T>&,
+                const std::remove_reference_t<U>&>> &&
+        __weakly_equality_comparable_with<T, U>;
+    
+    // C++20 version
     template <class T, class U>
     concept equality_comparable_with =
         equality_comparable<T> &&
@@ -612,43 +668,143 @@ Let `t` and `u` be objects of types `T` and `U`. `WeaklyEqualityComparable<T, U>
         std::common_reference_with<
             const std::remove_reference_t<T>&,
             const std::remove_reference_t<U>&> &&
-        std::equality_comparable<
+        equality_comparable<
             std::common_reference_t<
                 const std::remove_reference_t<T>&,
                 const std::remove_reference_t<U>&>> &&
         __weakly_equality_comparable_with<T, U>;
 
-The distinction between `equality_comparable_with<T, U>` and `__weakly_equality_comparable_with<T, U>` is purely semantic. The requirement that the expression a == b is equality preserving implies that == is reflexive, transitive, and symmetric.
+`equality_comparable_with<T, U>` requires more than `__weakly_equality_comparable_with<T, U>`: each type must be `equality_comparable` on its own, and the types must have a common reference type where comparing them gives the same result.
+
+- **Since C++23:** The conversion to the common reference type may start from an rvalue. This allows move-only types: `equality_comparable_with<std::unique_ptr<int>, std::nullptr_t>` is true. [P2404](https://wg21.link/p2404)
+- **Since C++20, until C++23:** The conversion must also work from a `const` lvalue, which for `std::unique_ptr<int>` would require a copy. The same expression is false by the definition in the standard, but some standard libraries already use the C++23 definition. [P2404](https://wg21.link/p2404)
+
+`a == b` must be true exactly when `a` is equal to `b`, which implies that `==` is reflexive, transitive, and symmetric.
 
 **Example implementation:**
 
     struct Rational {
         int numerator = 0;
-        int denominator = 0;
+        int denominator = 1; // Must never be 0, since 0/0 would compare equal to everything
     };
     
-    inline bool operator==(Rational& lhs, const Rational& rhs)
+    // Also provides operator!=
+    inline bool operator==(const Rational& lhs, const Rational& rhs)
     {
         return lhs.numerator * rhs.denominator == lhs.denominator * rhs.numerator;
     }
+
+
+<a name="ThreeWayComparable"></a>
+##### three_way_comparable
+
+The `three_way_comparable` concept describes types that can be compared using `<=>`, with results that agree with `==` and the relational operators. It is defined in `<compare>`, unlike the other concepts here, which are defined in `<concepts>`.
+
+The parameter `Cat` is the weakest comparison category that is accepted. From strongest to weakest, the categories are `std::strong_ordering`, `std::weak_ordering`, and `std::partial_ordering`, which is the default.
+
+    requirement: a <=> b (result is Cat or a stronger category)
+    requirement: a == b, a != b (results are boolean-testable)
+    requirement: a < b, a > b, a <= b, a >= b (results are boolean-testable)
+    axiom: (agreement with the other operators)
+        (a <=> b == 0) == bool(a == b)
+        (a <=> b != 0) == bool(a != b)
+        (a <=> b < 0) == bool(a < b)
+        (a <=> b > 0) == bool(a > b)
+        (a <=> b <= 0) == bool(a <= b)
+        (a <=> b >= 0) == bool(a >= b)
+    axiom: ((a <=> b) <=> 0) == (0 <=> (b <=> a)) (swapping the operands reverses the result)
+    axiom: T models std::totally_ordered (if Cat is std::strong_ordering)
+
+Here `<=>` is the C++ operator, not "if and only if" as in the other axioms. [cmp.concept](https://eel.is/c++draft/cmp.concept)
+
+The definition uses `__weakly_equality_comparable_with` and two more exposition-only concepts. `__compares_as<T, Cat>` checks that the category `T` is `Cat` or stronger. `__partially_ordered_with<T, U>` checks that the eight comparisons below are valid. In addition, for objects `t` and `u` of types `T` and `U`:
+
+- All eight comparisons have the same domain.
+- `bool(t < u) == bool(u > t)` and `bool(u < t) == bool(t > u)`.
+- `bool(t <= u) == bool(u >= t)` and `bool(u <= t) == bool(t >= u)`.
+
+**C++ definition:**
+
+    // exposition only
+    template <class T, class Cat>
+    concept __compares_as =
+        same_as<std::common_comparison_category_t<T, Cat>, Cat>;
     
-    inline bool operator!=(const Rational& lhs, const Rational& rhs)
+    // exposition only
+    template <class T, class U>
+    concept __partially_ordered_with =
+        requires (const std::remove_reference_t<T>& t, const std::remove_reference_t<U>& u) {
+            { t < u } -> __boolean_testable;
+            { t > u } -> __boolean_testable;
+            { t <= u } -> __boolean_testable;
+            { t >= u } -> __boolean_testable;
+            { u < t } -> __boolean_testable;
+            { u > t } -> __boolean_testable;
+            { u <= t } -> __boolean_testable;
+            { u >= t } -> __boolean_testable;
+        };
+    
+    template <class T, class Cat = std::partial_ordering>
+    concept three_way_comparable =
+        __weakly_equality_comparable_with<T, T> &&
+        __partially_ordered_with<T, T> &&
+        requires (const std::remove_reference_t<T>& a, const std::remove_reference_t<T>& b) {
+            { a <=> b } -> __compares_as<Cat>;
+        };
+
+`three_way_comparable_with<T, U, Cat>` is the corresponding concept for two different types. Its definition changed in C++23 in the same way as that of `equality_comparable_with`. [P2404](https://wg21.link/p2404)
+
+A type that defines its own `operator<=>` must also define `operator==`. The compiler uses `<=>` for the four relational operators, but not for `==`, so without it the type doesn't satisfy `three_way_comparable`. A defaulted `operator<=>` also provides `operator==`, if all members have one. [P1185](https://wg21.link/p1185)
+
+Use `three_way_comparable` for templates that use `<=>` themselves. Types that only have the older operators don't satisfy it. If the template doesn't need `<=>`, require `std::totally_ordered` instead, which accepts both kinds of types but needs all six older operators. If it only needs `<`, let it take a comparison function that is a `strict_weak_order`, such as `std::less<>`.
+
+**Example:**
+
+    three_way_comparable<int, std::strong_ordering>    // is true
+    three_way_comparable<double, std::strong_ordering> // is false: <=> gives std::partial_ordering, because of NaN
+    three_way_comparable<double>                       // is true
+
+**Example implementation:**
+
+    struct Priority {
+        int value = 1; // 1 is the highest priority
+    
+        // Reverse order, so it can't be defaulted
+        std::strong_ordering operator<=>(const Priority& rhs) const { return rhs.value <=> value; }
+    
+        // Without this, three_way_comparable<Priority> is false
+        bool operator==(const Priority&) const = default;
+    };
+    
+    template <typename Key>
+    struct Node {
+        Key key;
+        const Node* left = nullptr;
+        const Node* right = nullptr;
+    };
+    
+    // Uses <=> to choose between three cases with one comparison per node
+    // Doesn't accept double, since NaN has no place in the order
+    template <std::three_way_comparable<std::weak_ordering> Key>
+    const Node<Key>* find(const Node<Key>* node, const Key& key)
     {
-        return !(lhs == rhs);
+        while (node) {
+            const auto order = key <=> node->key;
+            if (order == 0) {
+                break;
+            }
+            node = order < 0 ? node->left : node->right;
+        }
+        return node;
     }
 
 
 ##### semiregular
 
-The `semiregular` concept describes types that behave in regular ways except that they might not be comparable using `==`. Examples of semiregular types include all built-in C++ integral and floating point types, all trivial classes, `std::string` and standard containers of copyable types. [Stroustrup12](#Stroustrup12) §3.3
+The `semiregular` concept describes types that behave in regular ways except that they might not be comparable using `==`. Examples of semiregular types include all built-in C++ integral and floating point types, most trivial classes, `std::string` and standard containers of copyable types. [Stroustrup12](#Stroustrup12) §3.3
 
-The `Semiregular` concept is defined as:
+The standard requires that the type is `copyable` and `default_initializable`. Together these cover:
 
-    Object:
-        requirement: T* == &a (an object of this type can have its address taken and the result is a pointer to T)
-        axiom: &a == addressof(a) (the result is an address to a)
-        axiom: eq(a, a) (non-volatility)
-    
     Destructible:
         requirement: a.~T() (destruction)
         requirement: noexcept(a.~T()) (noexcept)
@@ -663,6 +819,13 @@ The `Semiregular` concept is defined as:
         axiom: (move semantics (C++11))
             eq(a, b) => eq(T{move(a)}, b)
             eq(b, c) => eq(a = move(b), c)
+
+As background, [Stroustrup12](#Stroustrup12) §3.3 also lists the following, which the standard concept doesn't require:
+
+    Object:
+        requirement: T* == &a (an object of this type can have its address taken and the result is a pointer to T)
+        axiom: &a == addressof(a) (the result is an address to a)
+        axiom: eq(a, a) (non-volatility)
     
     Allocation:
         requirement: T* == { new T }
@@ -670,19 +833,18 @@ The `Semiregular` concept is defined as:
         requirement: T* == { new T[n] }
         requirement: delete[] new T[n]
 
-Note that copy semantics do not preclude shallow copies. If they did, we might not be able to conclude that pointers are copyable. Shallow-copied types may be regular with respect to copy and move semantics, but they probably have some operations that are not equality preserving. This is definitely the case with some `InputIterator`s such as `istream_iterator`.
+Note that copy semantics do not preclude shallow copies. If they did, we might not be able to conclude that pointers are copyable. Shallow-copied types may be regular with respect to copy and move semantics, but they probably have some operations that are not equality preserving. This is definitely the case with some `input_iterator`s such as `istream_iterator`.
 
 Proper use of the `semiregular` concept requires that it is evaluated over value types, not object types:
 
-- Constants (`const T`) and `constexpr` objects do not have `Semiregular` types since they cannot be assigned to.
-- Volatile types (`volatile T`) are not `Semiregular` since their objects' states may by changed externally.
-- Reference types types are not `Semiregular` because the syntax used for copy construction does not actually create a copy; it binds a reference to an
-object.
+- Constants (`const T`) and `constexpr` objects do not have `semiregular` types since they cannot be assigned to.
+- Volatile types (`volatile T`) do not have the semantics of `semiregular` since their objects' states may be changed externally. The compiler cannot check this: `semiregular<volatile int>` is true.
+- Reference types are not `semiregular` because the syntax used for copy construction does not actually create a copy; it binds a reference to an object.
 
 **C++ definition:**
 
     template <class T>
-    concept semiregular = copyable<T> && default_initializable<T>;
+    concept semiregular = std::copyable<T> && std::default_initializable<T>;
 
 
 ##### regular
@@ -691,11 +853,11 @@ The `regular` concept is the union of the `semiregular` and `equality_comparable
 
 **C++ definition:**
 
-    template <typename T>
+    template <class T>
     concept regular = semiregular<T> && equality_comparable<T>;
 
 Not all arguments will be well-formed for a given type. For example, `NaN` is not a well-formed
-floating point value, and many types' moved-from states are not well-formed. This does not mean that the type does not satisfy `StrictTotallyOrdered`.
+floating point value, and many types' moved-from states are not well-formed. This does not mean that the type does not model `totally_ordered`.
 
 
 ### Callable concepts
@@ -705,92 +867,75 @@ Callable concepts describe requirements on function objects and their arguments.
 
 ##### invocable
 
-The `invocable` concept describes a type whose objects can be called over a (possibly empty) sequence of arguments. `Invocable`s are not `Semiregular` types; they may not exhibit the full range of capabilities as built-in value types. Minimally, they can be expected to be copy- and move-constructible but not copy- and move-assignable:
+The `invocable` concept describes a type whose objects can be called over a (possibly empty) sequence of arguments. The standard only requires that the call is valid:
 
-    Object:
-        requirement: T* == &a (an object of this type can have its address taken and the result is a pointer to T)
-        axiom: &a == addressof(a) (the result is an address to a)
-        axiom: eq(a, a) (non-volatility)
-    
-    Destructible:
-        requirement: a.~T() (destruction)
-        requirement: noexcept(a.~T()) (noexcept)
-    
-    Initialization:
-        requirement: T{a} (copy construction)
-        axiom: eq(T{a}, a) (copy construction semantics)
-        axiom: eq(a, b) => eq(T{move(a)}, b) (move construction semantics)
-    
-    Allocation:
-        requirement: T* == { new T }
-        requirement: delete new T
-    
-    Invocable:
-        requirement: ResultType<F f, Args args...> == f(args...) (callable with arguments)
-        axiom: not_equality_preserving(f(args)) (not required to preserve equality)
+    requirement: std::invoke(f, args...) (callable with arguments)
+    axiom: not_equality_preserving(f(args...)) (not required to preserve equality)
+
+`invocable` types are not necessarily `semiregular`; they may not exhibit the full range of capabilities as built-in value types. A lambda expression that captures a `std::unique_ptr` is `invocable` but cannot be copied, and a reference to a function is `invocable` but is not an object. Algorithms that take a function object by value and copy it must require that separately, for example with `std::copy_constructible`.
+
+As background, [Stroustrup12](#Stroustrup12) §3.4 expects function objects to be copy- and move-constructible but not copy- and move-assignable:
+
+    axiom: eq(T{a}, a) (copy construction semantics)
+    axiom: eq(a, b) => eq(T{move(a)}, b) (move construction semantics)
 
 **C++ definition:**
 
     template <class F, class... Args>
     concept invocable =
         requires (F&& f, Args&&... args) {
-            invoke(std::forward<F>(f), std::forward<Args>(args)...); // not required to be equality preserving
-    };
+            std::invoke(std::forward<F>(f), std::forward<Args>(args)...); // not required to be equality preserving
+        };
 
 
 ##### regular_invocable
 
-The `regular_invocable` concept describes an `invocable` that is equality-preserving, i.e. it it is equality-preserving and does not modify the function object or the arguments. The distinction between `invocable` and `regular_invocable` is purely semantic:
+The `regular_invocable` concept describes an `invocable` that is equality-preserving, i.e. equal arguments give equal results, and that does not modify the function object or the arguments. The distinction between `invocable` and `regular_invocable` is purely semantic:
 
     invocable<F, Args...>
-    axiom: equality_preserving(f(args))
+    axiom: equality_preserving(f(args...))
 
 **C++ definition:**
 
     template <class F, class... Args>
     concept regular_invocable = invocable<F, Args...>;
 
-Since the invoke function call expression is required to be equality-preserving, a function that generates random numbers does not satisfy `regular_invocable`.
+Since the invoke function call expression is required to be equality-preserving, a function that generates random numbers does not model `regular_invocable`, even though it satisfies it.
 
 
 ##### predicate
 
 The `predicate` concept describes a `regular_invocable` whose return type is `boolean-testable`:
 
-    regular_invocable<P, Args...>
-    convertible_to<ResultType<P, Args...>, bool>
+    regular_invocable<F, Args...>
+    boolean-testable<std::invoke_result_t<F, Args...>>
 
 **C++ definition:**
 
     template <class F, class... Args>
     concept predicate =
         regular_invocable<F, Args...> &&
-        __boolean_testable<std::std::invoke_result_t<F, Args...)>>;
+        __boolean_testable<std::invoke_result_t<F, Args...>>;
 
 A unary `invocable` with own state, e.g. a function that alternately returns true and false irrespective of its inputs, is an example of a `pseudopredicate`. This is a useful concept that is not defined in the standard. [Stepanov09](#Stepanov09) §8.2
 
 
 ##### relation
 
-The `relation` concept describes a binary `predicate`.
+The `relation` concept describes a binary `predicate` that can be called with every combination of two types `T` and `U`.
 
 The STL is concerned with two types of relations: *equivalence relations*, which generalize equality, and *strict weak orderings*, which generalize total orderings. In C++ these properties can only be defined for particular objects, not types, since there can be many functions with type `bool(T, T)` that are neither equivalence relations nor strict weak orderings.
 
-    relation<R, T1>
-    relation<R, T2>
-    common_with<T1, T2>
-    relation<R, std::common_type_t<T1, T2>>
-    requirement: bool r(t1, t2)
-    requirement: bool r(t2, t1)
+    predicate<R, T, T>
+    predicate<R, U, U>
+    predicate<R, T, U>
+    predicate<R, U, T>
+
+The standard doesn't require `T` and `U` to share a common type. As background, [Stroustrup12](#Stroustrup12) §3.4 does, and with a common type `C` a `relation` on different types can be expected to give the same results as on `C`:
+
     axiom:
-        r(t1, t2) <=> r(C{t1}, C{t2})
-        r(t2, t1) <=> r(C{t2}, C{t1})
-
-In summary, a `relation` can be defined on different types if:
-
-- `T1` and `T2` share a common type `C`
-- The relation `R` is defined for all combinations of those types
-- Any invocation of `r` on any combinations of types `T1`, `T2`, and `C` is equivalent to an invocation `r(C{t1}, C{t2})`
+        r(t, u) <=> r(C(t), C(u))
+        r(u, t) <=> r(C(u), C(t))
 
 **C++ definition:**
 
@@ -809,12 +954,12 @@ A `relation` is an `equivalence_relation` iff it imposes an *equivalence relatio
     axiom (equivalence relation):
         rel(a, a) (reflexive)
         rel(a, b) => rel(b, a) (symmetric)
-        rel(a, b) && rel(b, c) <=> rel(a, c) (transitive)
+        rel(a, b) && rel(b, c) => rel(a, c) (transitive)
 
 **C++ definition:**
 
-    template <class R, class T, class U >
-    concept equivalence_relation = std::relation<R, T, U>;
+    template <class R, class T, class U>
+    concept equivalence_relation = relation<R, T, U>;
 
 
 ##### strict_weak_order
@@ -823,7 +968,7 @@ A `relation` is `strict_weak_order` iff it imposes a *strict weak ordering* on i
 
     axiom: (strict weak order)
         !rel(a, a) (irreflexive)
-        rel(a, b) => !rel(b, a) (assymetric)
+        rel(a, b) => !rel(b, a) (asymmetric)
         rel(a, b) && rel(b, c) => rel(a, c) (transitive)
         rel(a, b) => rel(a, c) || rel(c, b) (transitivity of incomparability)
 
@@ -838,7 +983,7 @@ References
 
 <a name="Sutton13"></a>
 [Sutton13]
-"Concepts Lite: Constraining Templates with Predicates", ISO N3551
+"Concepts Lite: Constraining Templates with Predicates", ISO N3580
 http://www.open-std.org/jtc1/sc22/wg21/docs/papers/2013/n3580.pdf
 
 <a name="Stepanov09"></a>
@@ -847,7 +992,7 @@ http://www.open-std.org/jtc1/sc22/wg21/docs/papers/2013/n3580.pdf
 
 <a name="Stroustrup12"></a>
 [Stroustrup12]
-"A concept design for the STL", ISO N3551
+"A concept design for the STL", ISO N3351
 http://www.open-std.org/jtc1/sc22/wg21/docs/papers/2012/n3351.pdf
 
 <a name="Stroustrup17"></a>
@@ -855,10 +1000,10 @@ http://www.open-std.org/jtc1/sc22/wg21/docs/papers/2012/n3351.pdf
 "Concepts: The Future of Generic Programming - or How to design good concepts and use them well"
 http://stroustrup.com/good_concepts.pdf
 
-<a name="Sutter17"></a>
-[Sutter17]
-"C++ Core Guidelines - T: Templates and generic programming"
-https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#S-templates
+<a name="CoreGuidelines"></a>
+[CoreGuidelines]
+"C++ Core Guidelines"
+https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines
 
 <a name="ODwyer20"></a>
 [ODwyer20]
@@ -868,4 +1013,4 @@ https://quuxplusone.github.io/blog/2020/02/05/vector-is-copyable-except-when-its
 <a name="Overload16"></a>
 [Overload16]
 "Overload 136 pp6-11 - Overloading with Concepts"
-https://accu.org/var/uploads/journals/Overload136.pdf
+https://accu.org/journals/overload/24/136/sutton_2316/
