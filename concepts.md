@@ -164,7 +164,7 @@ Roughly speaking, C++ considers one function to be "better" than another using t
 3. One function template specialization is better than another if its parameter types are more specialized. For example, `T*` is more specialized than `T`, and so is `vector<T>`, but `T*` is not more specialized than `vector<T>`, nor is the opposite true.
 4. If two functions cannot be ranked because they have equivalent conversions or are function template specializations with equivalent parameter types, then the better one is more constrained. Also, unconstrained functions are the least constrained.
 
-In other words, constraints act as a tie-breaker for the usual overloading rules in C++. The ordering of constraints (more constrained) is essentially determined by the comparing sets of requirements for each template to determine if one is a strict superset of another.
+In other words, constraints act as a tie-breaker for the usual overloading rules in C++. To make a concept more constrained than another, build it from the other one and add requirements, as `std::signed_integral` does with `std::integral`. Repeating an expression such as `std::is_integral_v<T>` in both can leave overloads ambiguous. [temp.constr.order](https://eel.is/c++draft/temp.constr.order)
 
 If the difference between two concepts is purely semantic, overload resolution may still be ambiguous. This is the case for example with the standard `invocable` and `regular_invocable` concepts. To express that such a concept is a more constrained concept, traditional tag dispatch (associating a tag class, i.e. an empty class in an inheritance hierarchy) with types for the purpose of selecting appropriate overloads can be used. [CoreGuidelines](#CoreGuidelines) [T.24](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-tag)
 
@@ -553,7 +553,7 @@ The `common_with` concept expresses that two types `T` and `U` can both be expli
                 std::add_lvalue_reference_t<const T>,
                 std::add_lvalue_reference_t<const U>>>;
 
-Users are free to specialize `common_type` when at least one parameter is a user-defined type. Those specializations are considered by the `common_with` concept.
+Users are free to specialize `common_type<T, U>` if it depends on at least one program-defined type, and the `common_with` concept uses those specializations. `T` and `U` must be decayed types, and `common_type<U, T>` must give the same result. The member `type`, if there is one, can't be a reference, `const` or `volatile`, and both `T` and `U` must be explicitly convertible to it. [meta.trans.other](https://eel.is/c++draft/meta.trans.other)
 
 **Example:**
 
@@ -691,7 +691,8 @@ Both are built on the exposition-only concept `__weakly_equality_comparable_with
     // Also provides operator!=
     inline bool operator==(const Rational& lhs, const Rational& rhs)
     {
-        return lhs.numerator * rhs.denominator == lhs.denominator * rhs.numerator;
+        // The products of two int can't overflow std::int64_t if int has at most 32 bits
+        return std::int64_t{lhs.numerator} * rhs.denominator == std::int64_t{lhs.denominator} * rhs.numerator;
     }
 
 
@@ -856,8 +857,7 @@ The `regular` concept is the union of the `semiregular` and `equality_comparable
     template <class T>
     concept regular = semiregular<T> && equality_comparable<T>;
 
-Not all arguments will be well-formed for a given type. For example, `NaN` is not a well-formed
-floating point value, and many types' moved-from states are not well-formed. This does not mean that the type does not model `totally_ordered`.
+The operations of a type don't have to support all its values. For example, `NaN` has no order among the floating point values, and some types' moved-from states can't be compared. This does not mean that the type does not model `totally_ordered`, but don't use such values where an order is needed. [concepts.equality](https://eel.is/c++draft/concepts.equality)
 
 
 ### Callable concepts

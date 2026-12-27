@@ -217,6 +217,8 @@ Instead of copy-and-swap, consider a utility template for the Strong Guarantee:
         return dest;
     }
 
+Both need a `swap` that provides the [No-fail Guarantee](#NoFailGuarantee). Swapping containers with different allocators can be undefined (see [Containers](stl.md#Containers)).
+
 
 <a name="BasicGuarantee"></a>
 #### Basic Guarantee
@@ -533,9 +535,9 @@ Write your own traits classes for properties that the standard library doesn't k
 A functor is a class modeled after function pointers. The convention in STL is to pass functors by value. Therefore, they should be lightweight and have valid copy-semantics. They also need to be monomorphic, i.e. not use virtual functions.
 State and polymorphism can be implemented using the [Pimpl idiom](#Pimpl). [Meyers01](#Meyers01) §38
 
-Functors that are predicates (i.e. return `bool` or something that can be implicitly converted into `bool`) should be pure functions, i.e. their return value should only depend on the input values and not some internal state.
-Defining `operator()` `const` is necessary for predicates, but internally they must also avoid accessing mutable data members, non-const local static objects, non-const objects at namespace scope and non-const global objects.
-The C++ standard doesn't guarantee that stateful predicates will work with standard algorithms! [Meyers01](#Meyers01) §39 [Sutter02](#Sutter02) §3
+Functors that are predicates (i.e. return `bool` or something that can be implicitly converted into `bool`) should be pure functions, i.e. they should always return the same value for the same input values. State that doesn't change, such as a limit to compare with, is fine.
+Define `operator()` `const` for predicates, since some uses require it. The result must also not depend on mutable data members, static objects or global objects that change between the calls.
+The C++ standard doesn't guarantee that predicates with changing state will work with standard algorithms, which can copy them freely! [Meyers01](#Meyers01) §39 [Sutter02](#Sutter02) §3, [algorithms.requirements](https://eel.is/c++draft/algorithms.requirements)
 
 How to define functors, so that they can be used in as many contexts as possible, depends on the version:
 
@@ -649,7 +651,8 @@ If the functor has to call itself:
 To accept a functor as argument, a function needs to be defined as a template:
 
     // C++20 version
-    template <std::invocable<int> F> // The compiler checks that the functor can be called with an int
+    template <typename F>
+        requires std::invocable<F&, int> // The compiler checks that the functor can be called with an int
     void foo(F functor)
     { std::invoke(functor, 1); }
     
@@ -721,7 +724,7 @@ Take it by value and move it into the member, as you would with a `std::unique_p
 It also differs from `std::function` in these ways:
 
 - `const`, `&&` and `noexcept` can be part of its signature, and the functor must then support them. `std::move_only_function<void() const>` doesn't accept a functor that changes itself when it is called. A `const std::function<void()>` can be called even if its functor does.
-- Use `std::move_only_function<void() &&>` for a callback that must only be called once. It has to be called as `std::move(callback_)()`, which shows that it can't be used again.
+- Use `std::move_only_function<void() &&>` for a callback that must only be called once. It has to be called as an rvalue, but that doesn't empty it. Move it out of the member first: `if (auto callback = std::exchange(callback_, nullptr)) std::move(callback)();`.
 - After you have moved from it, it may or may not be empty. Assign to it before you use it again.
 
 
@@ -1041,6 +1044,7 @@ An exception specification that uses `throw`, such as `void foo() throw(std::bad
     // C++11 version
     class Uncopyable {
     public:
+        Uncopyable() = default; // Not generated when a copy constructor is declared
         Uncopyable(const Uncopyable&) = delete;
         Uncopyable& operator=(const Uncopyable&) = delete;
     
@@ -1053,6 +1057,7 @@ An exception specification that uses `throw`, such as `void foo() throw(std::bad
     // C++98 version
     class Uncopyable {
     public:
+        Uncopyable() {} // Not generated when a copy constructor is declared
         bool takesInt(int number);
     private:
         // Not implemented
@@ -1251,12 +1256,15 @@ The special member functions require special treatment because they will be impl
     // C++11 version
     class X {
     public:
+        X() = default; // Not generated when a copy constructor is declared
         X(const X&) = delete;
         X& operator=(const X&) = delete;
     };
     
     // C++98 version
     class X {
+    public:
+        X() {} // Not generated when a copy constructor is declared
     private:
         X(const X&);            // Not implemented
         X& operator=(const X&); // Not implemented
@@ -1572,7 +1580,7 @@ The `std::swap` function is typically implemented like this:
 
 For classes where this implementation is inefficient (for example classes consisting primarily of pointers to other types containing the real data), provide a No-fail `swap` function to efficiently and infallibly swap the contents of this object with another's. It has many potential uses (primarily in [Value classes](#ValueClasses)), e.g. to implement assignment easily while maintaining the [Strong Guarantee](#StrongGuarantee) for objects composed of other objects that provide it. [Meyers05](#Meyers05) §25, [Sutter99](#Sutter99) §12 [Sutter02](#Sutter02) §22 [Sutter05](#Sutter05) §56, [CoreGuidelines](#CoreGuidelines) [C.83](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rc-swap) [C.84](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rc-swap-fail)
 
-If you offer a member `swap`, also offer a non-member `swap` that calls the member. Define it as a `friend` in the class, or in the same namespace as the class, so that argument-dependent lookup finds it. It's fine to totally specialize `std` class templates for user-defined types, but never try to add something completely new to `std`. [Meyers05](#Meyers05) §25, [CoreGuidelines](#CoreGuidelines) [C.83](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rc-swap)
+If you offer a member `swap`, also offer a non-member `swap` that calls the member. Define it as a `friend` in the class, or in the same namespace as the class, so that argument-dependent lookup finds it. It's fine to totally specialize `std` class templates such as `std::hash` for user-defined types, unless the standard forbids it, as it does for `std::is_integral` and most other type traits. The specialization must meet the requirements of the original template. Never try to add something completely new to `std`. [Meyers05](#Meyers05) §25, [CoreGuidelines](#CoreGuidelines) [C.83](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rc-swap), [cppreference](#cppreference) [`std`](https://en.cppreference.com/cpp/language/extending_std)
 
 - **Since C++20:** Don't specialize `std::swap`. Specializing function templates in `std` is no longer allowed. [CoreGuidelines](#CoreGuidelines) [T.144](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rt-specialize-function), [cppreference](#cppreference) [`std`](https://en.cppreference.com/cpp/language/extending_std)
 - **Until C++20:** For classes (not class templates), also specialize `std::swap` if you want code that calls `std::swap` with namespace qualification to use your version. [Meyers05](#Meyers05) §25
@@ -2493,7 +2501,9 @@ This is achieved by creating classes inheriting from a base class template, spec
 
 The Visitor Pattern allows adding functionality to a set of classes without "polluting" them with a lot of extra responsibilities, and without having to perform type checking to call the right function for every type. The code for a specific functionality will also be localized to one place. [Stroustrup13](#Stroustrup13) §22.3.2
 
-- **Since C++17:** If all the types are known in advance, use `std::variant` and `std::visit` (since C++26 also a member function, `object.visit(...)`). The types then need neither a common base class nor an `accept` function. Use the class hierarchy below if others must be able to add types without changing your code, or if you already have one. [cppreference](#cppreference) [`std::visit`](https://en.cppreference.com/cpp/utility/variant/visit2) [`std::variant::visit`](https://en.cppreference.com/cpp/utility/variant/visit)
+Every new type requires changes in all visitors. Use ordinary virtual functions if you add types more often than functionality.
+
+- **Since C++17:** If all the types are known in advance, use `std::variant` and `std::visit` (since C++26 also a member function, `object.visit(...)`). The types then need neither a common base class nor an `accept` function. Use the class hierarchy below if you already have one. [cppreference](#cppreference) [`std::visit`](https://en.cppreference.com/cpp/utility/variant/visit2) [`std::variant::visit`](https://en.cppreference.com/cpp/utility/variant/visit)
 - **Until C++17:** Use the class hierarchy below.
 
 **Example implementation with `std::variant`:**
@@ -2687,6 +2697,7 @@ Classes designed using the NVI pattern (Non-Virtual Interface) can be useful for
     
         virtual ~Base() {} // Virtual because Base is a polymorphic base class.
     private:
+        // Called while mutex_ is locked, so they must not call read_from() or write_to().
         virtual void read_from_impl(std::istream& in, SomeComplexDataType& data) = 0;
         virtual void write_to_impl(std::ostream& out, const SomeComplexDataType& data) const = 0;
     };
@@ -2751,7 +2762,7 @@ Type Erasure, or the Runtime-concept Idiom, is a technique providing polymorphis
         template <typename T>
         TypeErasure(T obj) : self_(std::make_shared<Model<T>>(std::move(obj))) {}
     
-        // "Polymorphic" function.
+        // "Polymorphic" function. Must not be called for a moved-from object.
         friend void show(const TypeErasure& obj) { obj.self_->show_(); }
     
     private:
@@ -2786,6 +2797,7 @@ Type Erasure, or the Runtime-concept Idiom, is a technique providing polymorphis
     
         TypeErasure(const TypeErasure& x) : self_{x.self_->copy_()} {}
     
+        // Assign to a moved-from object before copying it or calling show().
         TypeErasure(TypeErasure&&) noexcept = default;
     
         TypeErasure& operator=(const TypeErasure& x)

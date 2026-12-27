@@ -148,6 +148,8 @@ Thread-based programming calls for manual management of thread exhaustion, overs
 
 A new thread is started by constructing a `std::thread` object, passing a function or function object as the first argument. A `std::thread` is intended to map one-to-one with the operating system's software threads, and is movable but not copyable. If a new software thread cannot be created, a `std::system_error` exception is thrown. [Stroustrup13](#Stroustrup13) §42.2 [Williams19](#Williams19) §2.1.1
 
+- **Since C++20:** Use `std::jthread` instead, which is started in the same way. See [Waiting for threads to complete](#WaitingForThreadsToComplete).
+
 **Example:**
 
     void thread_function() {
@@ -166,24 +168,36 @@ A new thread is started by constructing a `std::thread` object, passing a functi
         }
     };
     
+    // C++20 version
     void start_four_threads() {
+        thread_class obj; // Must outlive the third thread.
+        std::jthread first_thread(thread_function);
+        std::jthread second_thread {thread_function_object()};
+        std::jthread third_thread(&thread_class::thread_member_function, &obj);
+        std::jthread fourth_thread([]{
+            /* In the fourth thread. */
+        });
+    } // Joins all threads that were started, even if an exception is thrown.
+    
+    // C++11 version
+    void start_four_threads() {
+        thread_class obj; // Must outlive the third thread.
         std::thread first_thread(thread_function);
+        thread_guard first_guard(first_thread); // Joins the thread in its destructor, see the implementation below.
         std::thread second_thread {thread_function_object()};
-        thread_class obj;
+        thread_guard second_guard(second_thread);
         std::thread third_thread(&thread_class::thread_member_function, &obj);
+        thread_guard third_guard(third_thread);
         std::thread fourth_thread([]{
             /* In the fourth thread. */
         });
-    
-        first_thread.join();
-        second_thread.join();
-        third_thread.join();
-        fourth_thread.join();
-    }
+        thread_guard fourth_guard(fourth_thread);
+    } // Joins all threads that were started, even if an exception is thrown.
 
 Because `std::thread` objects may start running a function immediately after they are initialized, declare them last in a class. That guarantees that at the time they are constructed, all the data members that precede them have already been initialized and can therefore safely be accessed by the asynchronously running thread that corresponds to the `std::thread` data member. [Meyers14](#Meyers14) §37
 
 
+<a name="WaitingForThreadsToComplete"></a>
 ### Waiting for threads to complete
 
 Once a thread is started, explicitly decide to wait for it to finish by calling `.join()`, or leave it to run on its own by calling `.detach()`. If none of these options are chosen, the thread's destructor will terminate the program, to prevent a system thread from accidentally outliving its `std::thread` object. Avoid destroying a running thread like this by making `std::thread`s unjoinable on all paths. [Meyers14](#Meyers14) §37 [Stroustrup13](#Stroustrup13) §42.2.3
@@ -192,7 +206,7 @@ Calling `.join()` can only be done once for a given thread and once it's called,
 
 To avoid program termination if an exception occurs, make sure that the thread is joined in both the normal and the exceptional case. This can be ensured using the RAII idiom:
 
-- **Since C++20:** Use `std::jthread`. Its destructor asks the thread to stop and then joins it. The request only has an effect if the thread function takes a `std::stop_token` as its first parameter and checks it. [CoreGuidelines](#CoreGuidelines) [CP.25](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-joining_thread), [cppreference](#cppreference) [`std::jthread`](https://en.cppreference.com/cpp/thread/jthread)
+- **Since C++20:** Use `std::jthread`. Its destructor asks the thread to stop and then joins it. The request doesn't force the thread to stop. It only works if the thread reacts to it, usually by checking a `std::stop_token` that the thread function takes as its first parameter. [CoreGuidelines](#CoreGuidelines) [CP.25](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-joining_thread), [cppreference](#cppreference) [`std::jthread`](https://en.cppreference.com/cpp/thread/jthread)
 - **Until C++20:** Write a guard class that joins the thread in its destructor. [Stroustrup13](#Stroustrup13) §42.2.4 [Williams19](#Williams19) §2.1.3
 
 **Example implementation:**
@@ -240,7 +254,7 @@ Calling `.detach()` on a `std::thread` object leaves the thread to run in the ba
 
 If a thread is detached, ensure that the data accessed by the thread outlives it. One common way to ensure this is to copy the data into the thread rather than sharing it. [CoreGuidelines](#CoreGuidelines) [CP.24](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-detach) [CP.31](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-data-by-value)
 
-An often better alternative to detaching threads is to move them into a "main module" of a program, access them through `std::unique_ptr<>`s or `std::shared_ptr<>`s, or place them in a `std::vector<std::thread>` to avoid losing track of them. [Stroustrup13](#Stroustrup13) §42.2.5, [CoreGuidelines](#CoreGuidelines) [CP.25](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-joining_thread) [CP.26](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-detached_thread)
+An often better alternative to detaching threads is to move them into a "main module" of a program, access them through `std::unique_ptr<>`s or `std::shared_ptr<>`s, or place them in a `std::vector<std::thread>` (since C++20 a `std::vector<std::jthread>`) to avoid losing track of them. [Stroustrup13](#Stroustrup13) §42.2.5, [CoreGuidelines](#CoreGuidelines) [CP.25](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-joining_thread) [CP.26](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-detached_thread)
 
 
 ### Passing arguments to threads
@@ -353,10 +367,35 @@ To ensure that threads are joined before a scope is exited:
 
 **Example:**
 
-    std::vector<std::thread> threads; // Can't be initialized with a list of threads, because that would copy them.
-    threads.emplace_back(thread_function); // Spawn two threads.
-    threads.emplace_back(thread_function);
-    std::for_each(threads.begin(), threads.end(), std::mem_fn(&std::thread::join)); // Wait for each thread to finish, in turn.
+    // C++20 version
+    void func() {
+        std::vector<std::jthread> threads; // Can't be initialized with a list of threads, because that would copy them.
+        threads.emplace_back(thread_function); // Spawn two threads.
+        threads.emplace_back(thread_function);
+    } // Waits for each thread to finish, in turn.
+    
+    // C++11 version
+    class threads_guard {
+        std::vector<std::thread>& threads_;
+    public:
+        explicit threads_guard(std::vector<std::thread>& threads) : threads_(threads) {}
+        threads_guard(const threads_guard&) = delete;
+        threads_guard& operator=(const threads_guard&) = delete;
+        ~threads_guard() {
+            for (auto& thr : threads_) {
+                if (thr.joinable()) {
+                    thr.join();
+                }
+            }
+        }
+    };
+    
+    void func() {
+        std::vector<std::thread> threads; // Can't be initialized with a list of threads, because that would copy them.
+        threads_guard guard(threads); // Declare it before spawning any threads.
+        threads.emplace_back(thread_function); // Spawn two threads.
+        threads.emplace_back(thread_function);
+    } // Waits for each thread to finish, in turn.
 
 
 ### Choosing the number of threads at runtime
@@ -413,7 +452,7 @@ The best way to avoid data races is not to share data: [Stroustrup13](#Stroustru
 - Keep interesting data in local variables, in free store not shared with other threads, or in `thread_local` memory.
 - Do not pass pointers to such data to other `std::thread`s.
 - When such data needs to be processed by another `std::thread`, pass pointers to a specific section of the data and make sure not to touch that section of the data until after termination of the task.
-- When none of these options are possible, use locking through a `std::mutex` or a `std::condition_variable`.
+- When none of these options are possible, protect the data with a `std::mutex`. Add a `std::condition_variable` if a thread needs to wait for the data to change.
 
 A variable declared `thread_local` is owned by and lives as long as a `std::thread`, and is not accessible from other `std::thread`s. Unless accessed through a pointer, it is therefore not subject to data races between threads, as each `std::thread` has its own copy of all `thread_local` variables.
 On some systems the amount of stack storage for a `std::thread` is very limited, so global `thread_local` variables can be used as a mechanism to store large amounts of non-shared data, but since they share the logical problems of normal global variables they are usually best avoided. [Stroustrup13](#Stroustrup13) §42.2.8
@@ -460,12 +499,14 @@ Don't pass pointers or references to protected data outside the scope of the loc
 
 #### Avoiding deadlocks
 
-When one thread function locks a `std::mutex` and calls itself recursively, it deadlocks with itself. To solve this problem, use a `std::recursive_mutex`, which can be locked repeatedly within the same thread. [Stroustrup13](#Stroustrup13) §42.3.1.1
+Never lock a `std::mutex` that the thread already owns, for example in a function that calls itself recursively. The behavior is undefined. Lock it once and call a helper function that doesn't lock it, or use a `std::recursive_mutex`, which can be locked repeatedly within the same thread. [Stroustrup13](#Stroustrup13) §42.3.1.1, [thread.mutex.requirements.mutex.general](https://eel.is/c++draft/thread.mutex.requirements.mutex.general)
 
 When two threads need access to two or more mutexes at once, they must always be locked in the same order to avoid the possibility of a deadlock. Let the standard library ensure this instead of doing it manually:
 
 - **Since C++17:** Use `std::scoped_lock`, an RAII class that locks all the mutexes passed to it without the possibility of deadlock. [CoreGuidelines](#CoreGuidelines) [CP.21](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-lock)
-- **Until C++17:** Use the `std::lock()` or `std::try_lock()` functions. They take two or more `std::mutex` or `std::unique_lock<>` objects and lock all mutexes at once without the possibility of deadlock. [Stroustrup13](#Stroustrup13) §42.3.2 [Williams19](#Williams19) §3.2.4 §3.2.6, [CoreGuidelines](#CoreGuidelines) [CP.21](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-lock)
+- **Until C++17:** Use the `std::lock()` function. It takes two or more `std::mutex` or `std::unique_lock<std::mutex>` objects and locks all mutexes at once without the possibility of deadlock. [Stroustrup13](#Stroustrup13) §42.3.2 [Williams19](#Williams19) §3.2.4 §3.2.6, [CoreGuidelines](#CoreGuidelines) [CP.21](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-lock)
+
+To try to lock them without waiting, use `std::try_lock()` and check the result. It returns -1 if it locked all the mutexes. Otherwise it has locked none of them. [thread.lock.algorithm](https://eel.is/c++draft/thread.lock.algorithm)
 
 A `std::unique_lock<>` object offers more flexibility by allowing deferred locking or early unlocking, which can be important for performance. It can also be used to allow a function to lock a mutex and then return it to transfer ownership to the caller so it can perform additional actions under the protection of the same lock. [Williams19](#Williams19) §3.2.6 §3.2.7
 
@@ -518,7 +559,7 @@ Deadlock can also occur if two or more threads call `.join()` on each other's `s
 
 #### Protecting shared data during initialization
 
-Prefer a `static` local variable for lazy initialization of expensive resources. It is initialized exactly once, the first time its declaration is reached, even if several threads get there at the same time. [CoreGuidelines](#CoreGuidelines) [CP.110](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-double)
+Prefer a `static` local variable for lazy initialization of expensive resources. Only one thread initializes it, the first time its declaration is reached, even if several threads get there at the same time. If the initialization throws an exception, it is tried again the next time, so it must be safe to repeat. [CoreGuidelines](#CoreGuidelines) [CP.110](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-double)
 
 **Example:**
 
@@ -539,7 +580,7 @@ If the resource can't be a `static` local variable, for example because it belon
     }
     
     void use_resource() {
-        std::call_once(resource_flag, init_resource); // init_resource() will only be called the first time use_resource() is called.
+        std::call_once(resource_flag, init_resource); // Calls init_resource() unless an earlier call has succeeded.
         resource_ptr->do_something();
     }
 
@@ -561,7 +602,7 @@ There are several ways to wait for something that another thread does:
 Use a `std::condition_variable` to manage communication among threads. [Stroustrup13](#Stroustrup13) §42.3.4
 
 A *condition variable* is associated with some event or other condition, and one or more threads can wait for that condition to be satisfied. When some thread has determined that the condition is satisfied, it can then notify one or more of the threads waiting on the condition variable, in order to wake them up and allow them to continue working.
-When a condition variable is destroyed, all the threads waiting for it (if any) must be notified, or they may wait forever.
+When a condition variable is destroyed, no thread may be waiting for it or start to wait for it. Join those threads first. [thread.condition.condvar](https://eel.is/c++draft/thread.condition.condvar)
 
 There are two types of condition variables: `std::condition_variable`, which only works together with a `std::mutex`, and `std::condition_variable_any`, which works together with anything that meets some minimal criteria for being mutex-like. Prefer `std::condition_variable` unless extra flexibility is required. [Williams19](#Williams19) §4.1.1
 
@@ -569,6 +610,7 @@ There are two types of condition variables: `std::condition_variable`, which onl
 
     std::mutex mut;
     std::queue<data_chunk> data_queue;
+    bool closed = false; // Protected by mut, like data_queue.
     std::condition_variable data_cond;
     
     void data_preparation_thread() {
@@ -578,23 +620,26 @@ There are two types of condition variables: `std::condition_variable`, which onl
             data_queue.push(data);
             data_cond.notify_one(); // Notify any waiting thread that new data is in the queue.
         }
+        std::lock_guard<std::mutex> lk(mut);
+        closed = true;
+        data_cond.notify_all(); // Notify all waiting threads that there is no more data to wait for.
     }
     
     void data_processing_thread() {
         while (true) {
             std::unique_lock<std::mutex> lk(mut);
-            data_cond.wait(lk, []{ return !data_queue.empty(); }); // Wait for the lambda to return true (i.e. when there is data in the queue).
+            data_cond.wait(lk, []{ return closed || !data_queue.empty(); }); // Wait for the lambda to return true (i.e. when there is data in the queue or no more to wait for).
+            if (data_queue.empty()) {
+                break;
+            }
             auto data = data_queue.front();
             data_queue.pop();
             lk.unlock();
             process(data);
-            if (is_last_chunk(data)) {
-                break;
-            }
         }
     }
 
-The `.wait()` member function call above requires a `std::unique_lock` because it will unlock the associated mutex if the lambda returns false, put the current thread in a waiting state and re-lock it to check again once the `.notify_one()` member function has been called by the other thread.
+The `.wait()` member function call above requires a `std::unique_lock` because it will unlock the associated mutex if the lambda returns false, put the current thread in a waiting state and re-lock it to check again once the `.notify_one()` or `.notify_all()` member function has been called by the other thread.
 
 A "plain" `.wait()` is a `.wait()` without the predicate argument. This is a low-level operation that should always be used in a loop, as it allows the current thread to wake up "spuriously" without a notification from another thread. [Williams19](#Williams19) §4.1.1, [CoreGuidelines](#CoreGuidelines) [CP.42](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-wait)
 
@@ -632,14 +677,14 @@ Primitive operations that do not suffer data races, often called *atomic operati
 
 ### Atomics
 
-A synchronization operation on one or more memory locations is a *consume operation*, an *acquire operation*, a *release operation*, or both an acquire and release operation.
-- For an *acquire operation*, other processors will see its effect before any subsequent operation's effect.
-- For a *release operation*, other processors will see every preceding operation's effect before the effect of the operation itself.
-- A *consume operation* is a weaker form of an acquire operation. For a consume operation, other processors will see its effect before any subsequent operation's effect, except that effects that do not depend on the consume operation's value may happen before the consume operation.
+A synchronization operation on one or more memory locations is an *acquire operation*, a *release operation*, or both.
+- A *release operation* makes the effects of all preceding operations in its thread visible to a thread that acquires the value it wrote.
+- An *acquire operation* sees those effects if it reads from a release operation on the same atomic object, or from its *release sequence*. Reading an older value gives no such guarantee. [atomics.order](https://eel.is/c++draft/atomics.order)
 
-Use acquire operations instead of consume operations. Compilers generally treat them the same, so there is nothing to gain from the weaker form.
+Use acquire operations instead of consume operations:
 
-- **Since C++26:** `std::memory_order_consume` is deprecated. [P3475](https://wg21.link/p3475)
+- **Since C++26:** `std::memory_order_consume` is deprecated and has the same meaning as `std::memory_order_acquire`. [P3475](https://wg21.link/p3475) [depr.atomics.order](https://eel.is/c++draft/depr.atomics.order)
+- **Until C++26:** A *consume operation* is a weaker form of an acquire operation. Only subsequent operations that depend on the value it reads are guaranteed to see those effects. Compilers generally treat them the same, so there is nothing to gain from the weaker form.
 
 
 #### `std::atomic_flag`
@@ -711,7 +756,7 @@ The *compare/exchange* operations compare the bits of two objects and never call
 
 ### Fences
 
-The standard fences `std::atomic_thread_fence` and `std::atomic_signal_fence` act as memory barriers, restricting operation reordering across the fence according to some specified memory ordering. Fences are used in combination with atomics to enforce memory-order constraints between operations. [Stroustrup13](#Stroustrup13) §41.3.2.2 [Williams19](#Williams19) §5.3.5
+The standard fences `std::atomic_thread_fence` and `std::atomic_signal_fence` act as memory barriers, restricting operation reordering across the fence according to some specified memory ordering. Fences are used in combination with atomics to enforce memory-order constraints between operations. Use `std::atomic_thread_fence` between threads. `std::atomic_signal_fence` only works between a thread and a signal handler executed in the same thread. [Stroustrup13](#Stroustrup13) §41.3.2.2 [Williams19](#Williams19) §5.3.5, [atomics.fences](https://eel.is/c++draft/atomics.fences)
 
 **Example:**
 
@@ -724,7 +769,7 @@ The standard fences `std::atomic_thread_fence` and `std::atomic_signal_fence` ac
     }
     
     void read_y_then_x() {
-        while (!y.load(std::memory_order_relaxed));
+        while (!y.load(std::memory_order_relaxed)); // The fences only synchronize once this has read true.
         std::atomic_thread_fence(std::memory_order_acquire); // Synchronizes with release fence.
         if (x.load(std::memory_order_relaxed)) { // Must happen after the store to x.
             ...
@@ -782,7 +827,7 @@ Designing parallel algorithms
 
 Check first if a standard algorithm already does the work:
 
-- **Since C++17:** Most standard algorithms can run in parallel if the first argument is an execution policy, such as `std::execution::par`. The caller must still make sure that the function objects passed to them don't cause data races. If one of them throws an exception under a standard policy, the program is terminated. Use `std::reduce()` instead of `std::accumulate()`, which has no parallel version.
+- **Since C++17:** Most standard algorithms can run in parallel if the first argument is an execution policy, such as `std::execution::par`. The caller must still make sure that the function objects passed to them don't cause data races. If one of them throws an exception under a standard policy, the program is terminated. Use `std::reduce()` instead of `std::accumulate()`, which has no parallel version, but only if the elements can be combined in any order.
 - **Until C++17:** The standard library has no parallel algorithms. Use a library, or follow the guidelines below to write one.
 
 Data access pattern guidelines for concurrency: [Williams19](#Williams19) §8.3.2

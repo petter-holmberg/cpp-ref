@@ -59,6 +59,8 @@ To implement containers holding objects of different types, there are these opti
 - **Since C++11:** Use `unique_ptr<Base>` as the element type, or `shared_ptr<Base>` if the objects have several owners. [CoreGuidelines](#CoreGuidelines) [R.20](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rr-owner)
 - **Until C++11:** Make containers of base class pointers. Containers of `new`:ed raw pointers are prone to leak memory. The best way to avoid this problem is to use smart pointers from a library (but never `auto_ptr`!) [Meyers01](#Meyers01) §3 §7 §8
 
+If objects are deleted through a pointer to `Base`, as `unique_ptr<Base>` does, `Base` must have a virtual destructor. See [Base classes](classes.md#BaseClasses).
+
 `vector` is usually the right container to use by default when it is not obvious that another one should be used, it offers a lot of useful properties that other containers don't provide. [Stroustrup13](#Stroustrup13) §4.4.1 §31.2 §31.4, [Sutter05](#Sutter05) §76, [CoreGuidelines](#CoreGuidelines) [SL.con.2](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rsl-vector)
 
 A [Sequence container](#SequenceContainers) is the right option when element position matters, especially for insertion. Otherwise, an [Associative container](#AssociativeContainers) is a viable option. [Meyers01](#Meyers01) §1.
@@ -92,17 +94,22 @@ STL containers do no locking of their own.
 - **Since C++11:** The standard guarantees that multiple threads can read the same container at the same time (by calling `const` member functions, or functions like `begin()` and `find()`), and that multiple threads can write to different containers. They can also modify different elements of the same container, except in a `vector<bool>`. All other access needs synchronization if at least one of the threads writes. [cppreference](#cppreference) [Containers library](https://en.cppreference.com/cpp/container#Thread_safety)
 - **Until C++11:** The standard doesn't mention threads. The most you can hope for is that having multiple readers into the same container and having multiple writers to different containers are thread-safe, but not all implementations respect even these guarantees. [Meyers01](#Meyers01) §12
 
-The standard containers implement the Strong Guarantee for all operations, with these exceptions: [Sutter99](#Sutter99) §18
+The standard containers implement the Strong Guarantee for these operations: [Sutter99](#Sutter99) §18, [container.reqmts](https://eel.is/c++draft/container.reqmts)
 
-1. Multi-element inserts ("iterator range" inserts) are strongly exception-safe only for `list` and `forward_list`.
-2. For `vector<T>` and `deque<T>`, inserts and erases are strongly exception-safe only under some conditions:
-    - **Since C++11:** `T`'s copy and move operations must not throw. Inserting a single element at the end is always strongly exception-safe for a `deque`, and for a `vector` if `T` can be copied or has a move constructor that doesn't throw. Declare move operations `noexcept` whenever possible. [cppreference](#cppreference) [`vector::insert`](https://en.cppreference.com/cpp/container/vector/insert) [`deque::insert`](https://en.cppreference.com/cpp/container/deque/insert)
-    - **Until C++11:** `T`'s copy constructor and assignment operator must not throw. Inserting into the middle of a `vector<string>` or a `vector<vector<int> >`, for example, is not strongly exception-safe.
-3. The flat containers don't implement it:
-    - **Since C++23:** `flat_set`, `flat_map` and their multi-element variants may have lost all their elements if one of their functions throws. [P0429](https://wg21.link/p0429) [P1222](https://wg21.link/p1222)
+1. Inserting a single element into a node-based container. Erasing by iterator never throws.
+    - **Since C++11:** Inserting into an unordered container also requires a hash function that doesn't throw. [unord.req.except](https://eel.is/c++draft/unord.req.except)
+2. Multi-element inserts ("iterator range" inserts) into a `list` or `forward_list`.
+3. Inserting a single element into a `vector<T>` or `deque<T>`, and erasing from it, under some conditions:
+    - **Since C++11:** `T`'s copy and move operations must not throw. Inserting at either end of a `deque` is always strongly exception-safe, and so is inserting at the end of a `vector` if `T` can be copied or has a move constructor that doesn't throw. Declare move operations `noexcept` whenever possible. [vector.modifiers](https://eel.is/c++draft/vector.modifiers) [deque.modifiers](https://eel.is/c++draft/deque.modifiers)
+    - **Until C++11:** `T`'s copy constructor and assignment operator must not throw. `push_back()`, and `push_front()` for a `deque`, are always strongly exception-safe.
 
-This means that classes having container members and using the aforementioned operations must do the work themselves to ensure that their state is predictable if exceptions occur.
-To do this, insert and erase in a copy of the container, then use `swap()` to switch over to using the new version after the copy-and-change steps have succeeded.
+Don't expect it from other operations, such as multi-element inserts into other containers, `list::sort()`, or `erase_if()` (since C++20). [list.ops](https://eel.is/c++draft/list.ops) [set.erasure](https://eel.is/c++draft/set.erasure)
+
+- **Since C++23:** The flat containers may lose all their elements if one of their functions throws. [P0429](https://wg21.link/p0429) [P1222](https://wg21.link/p1222)
+
+To get the Strong Guarantee for other operations, change a copy of the container, then `swap()` it with the original. The allocators must be equal or be swapped too (`propagate_on_container_swap`), and swapping the functors of an associative container must not throw. [container.reqmts](https://eel.is/c++draft/container.reqmts) [associative.reqmts.except](https://eel.is/c++draft/associative.reqmts.except)
+
+- **Since C++17:** When copying a `pmr` container, pass its allocator to the copy constructor: `pmr::vector<int> temp(v, v.get_allocator());`. Otherwise the copy uses the default memory resource. [mem.poly.allocator.mem](https://eel.is/c++draft/mem.poly.allocator.mem)
 
 
 <a name="SequenceContainers"></a>
@@ -157,12 +164,12 @@ A `list` usually has a four-word-per-element memory overhead, and traversal of e
 
 The ordered associative containers (`set`, `multiset`, `map` and `multimap`) store their elements sorted, typically using some kind of balanced binary tree. The unordered versions use hash tables with linked overflow. [Stroustrup13](#Stroustrup13) §31.4.3
 
-The hash table based versions store objects unsorted and can provide amortized constant-time complexity instead of logarithmic.
+The hash table based versions store objects unsorted and can provide constant-time complexity on average instead of logarithmic, but it is linear in the worst case.
 
 - **Since C++11:** Use `unordered_set`, `unordered_multiset`, `unordered_map` and `unordered_multimap` when the order of the elements doesn't matter. [cppreference](#cppreference) [`unordered_set`](https://en.cppreference.com/cpp/container/unordered_set) [`unordered_map`](https://en.cppreference.com/cpp/container/unordered_map)
 - **Until C++11:** The standard has no hash table based containers, but there are several libraries that provide them. [Meyers01](#Meyers01) §25
 
-Once a key has been inserted into an associative container, that key must never change its relative position in the container. [Sutter02](#Sutter02) §8
+Once a key has been inserted into an associative container, that key must never change in a way that affects how the container orders, hashes or compares it. [Sutter02](#Sutter02) §8
 
 The standard associative containers are optimized for a mixed combination of inserts, erasures, and lookups. But many usage scenarios look more like this: [Meyers01](#Meyers01) §23
 
@@ -196,15 +203,19 @@ In this type of scenario, replacing the container with a sorted `vector` is like
         ...
     }
 
-Object comparison in associative containers is not done using equality (i.e. `operator==` for the contained type), but equivalence, as defined by a user-defined functor (defaulting to `less()`) that can be designed to sort objects in custom ways. [Meyers01](#Meyers01) §19 §20 §21
+Object comparison in the ordered associative containers is not done using equality (i.e. `operator==` for the contained type), but equivalence, as defined by a user-defined functor (defaulting to `less()`) that can be designed to sort objects in custom ways. [Meyers01](#Meyers01) §19 §20 §21
+
+- **Since C++11:** The unordered containers use one functor for equality (defaulting to `equal_to`) and one for hashing (defaulting to `hash`). Objects that are equal must have the same hash value. [unord.req](https://eel.is/c++draft/unord.req)
 
 
 #### set
 
-Avoid in-place key modifications in `set`s, it may break element ordering (if the change affects the equivalence predicate). Instead, do the following:
+Avoid in-place key modifications in `set`s, it may break element ordering (if the change affects the equivalence predicate). Instead, change a copy of the element. If no other element in the `set` is equivalent to the copy, replace the original:
 
-- **Since C++17:** Take the element out of the `set` with `extract()`, change it, and insert it again. This doesn't copy the element or allocate memory. [cppreference](#cppreference) [`set::extract`](https://en.cppreference.com/cpp/container/set/extract)
-- **Until C++17:** Copy the element, change the copy, erase the original and insert the copy. [Meyers01](#Meyers01) §22
+- **Since C++17:** Take the original out of the `set` with `extract()`, move the copy into it, and insert it again. This doesn't allocate a new node. [cppreference](#cppreference) [`set::extract`](https://en.cppreference.com/cpp/container/set/extract)
+- **Until C++17:** Insert the copy and erase the original. If they are equivalent, erase the original first. [Meyers01](#Meyers01) §22
+
+If another element is equivalent to the copy, decide what to do. The example below leaves the `set` unchanged.
 
 **Example:**
 
@@ -214,23 +225,34 @@ Avoid in-place key modifications in `set`s, it may break element ordering (if th
     
     // C++17 version
     if (i != s.end()) {
-        auto node = s.extract(i++);      // Take the element out of the set
-        node.value().changeSomething();  // Change it
-        s.insert(i, std::move(node));    // Put it back, hint at position if likely to be the same as the original
+        Elem e(*i);                         // Copy element
+        e.changeSomething();                // Change the copy
+        set<Elem>::iterator j = s.find(e);  // Look for an equivalent element
+        if (j == s.end() || j == i) {       // No other element is equivalent
+            auto node = s.extract(i++);     // Take the original out of the set
+            node.value() = std::move(e);    // Replace its value
+            s.insert(i, std::move(node));   // Put it back, hint at position if likely to be the same as the original
+        }
     }
     
     // C++98 version
     if (i != s.end()) {
-        Elem e(*i);           // Copy element
-        e.changeSomething();  // Change the copy
-        s.erase(i++);         // Erase the original
-        s.insert(i, e);       // Insert the copy, hint at position if likely to be the same as the original
+        Elem e(*i);                         // Copy element
+        e.changeSomething();                // Change the copy
+        set<Elem>::iterator j = s.find(e);  // Look for an equivalent element
+        if (j == s.end()) {                 // No element is equivalent
+            s.insert(i, e);                 // Insert the copy, hint at position if likely to be the same as the original
+            s.erase(i);                     // Erase the original
+        } else if (j == i) {                // Only the original is equivalent
+            s.erase(i++);                   // Erase the original first, it is lost if the insertion throws
+            s.insert(i, e);                 // Insert the copy
+        }
     }
 
 
 #### multiset
 
-Avoid in-place key modifications in `multiset`s (see `set`).
+Avoid in-place key modifications in `multiset`s (see `set`). Equivalent elements are allowed, so there is no need to look for them.
 
 
 #### map
@@ -456,6 +478,7 @@ When using iterator-based constructors, it is best to not use anonymous iterator
     void container::insert(InputIterator begin, InputIterator end);
 
 Loops using `push_front()` or `push_back()`, and `copy()` being passed `front_inserter` or `back_inserter` should typically be replaced with range-based insertion. [Meyers01](#Meyers01) §5
+Note that `push_front()` and `front_inserter` reverse the order of the elements, and range-based insertion doesn't. Pass reverse iterators to get the same result.
 
 - **Since C++23:** `insert_range()`, `append_range()`, `prepend_range()` and `assign_range()` take a whole range, such as another container, instead of two iterators. [P1206](https://wg21.link/p1206)
 
@@ -549,13 +572,13 @@ To choose between a container's iterator types:
 
 To convert from the const variants of a container's iterators into the non-const variants:
 
-- **Since C++11:** Erase an empty range, which changes nothing and returns a normal iterator. [cppreference](#cppreference) [`vector::erase`](https://en.cppreference.com/cpp/container/vector/erase)
+- **Since C++11:** Erase an empty range, which changes nothing and returns a normal iterator. Use the older method for `array` and `forward_list`, which have no `erase()`, and for elements that can't be assigned. [cppreference](#cppreference) [`vector::erase`](https://en.cppreference.com/cpp/container/vector/erase)
 - **Until C++11:** Use `distance()` and `advance()`. [Meyers01](#Meyers01) §27
 
 **Example:**
 
     Container c;
-    Container::const_iterator ci;
+    Container::const_iterator ci = c.begin(); // Must refer to a position in c
     
     // C++11 version
     Container::iterator i = c.erase(ci, ci);
@@ -664,12 +687,14 @@ An iterator for a new container type must define all the operators needed to sup
 
 For *Input iterators*, the required operators are `operator++` for advancing the iterator, `operator*` to dereference it, and `operator==` and `operator!=` for comparison.
 
-- **Since C++20:** `operator==` is enough for comparison, since the compiler uses it for `!=` too.
-- **Since C++11:** Iterators must also be swappable. `std::swap()` works for them without any extra code, because they can be copied.
+- **Since C++20:** `operator==` is enough for comparison, since the compiler uses it for `!=` too. For the range algorithms and views, the iterator doesn't have to be copyable, and only has to be comparable with a *sentinel*, which can have another type. [iterator.concept.input](https://eel.is/c++draft/iterator.concept.input)
+- **Since C++11:** Iterators must also be swappable. `std::swap()` works for them without any extra code.
 
 For *Output iterators*, the iterator must be dereferencable as an lvalue.
 
-For *Forward iterators*, both input and output functionality is required, and multi-pass forward traversal must be possible.
+For *Forward iterators*, input functionality is required, and multi-pass forward traversal must be possible. They must also have a default constructor. Output functionality is optional. A `const_iterator` doesn't have it. [forward.iterators](https://eel.is/c++draft/forward.iterators)
+
+- **Since C++20:** They must be copyable for the range algorithms and views too. [iterator.concept.forward](https://eel.is/c++draft/iterator.concept.forward)
 
 For *Bidirectional iterators*, `operator--` for advancing in the reverse direction must be added.
 
@@ -782,13 +807,13 @@ The ordered [Associative containers](#AssociativeContainers) cannot be sorted (t
 
 - **Since C++11:** There is one exception. `forward_list` has only forward iterators, so `stable_partition()` can't be used on it.
 
-The sorting algorithms, in order of performance (best to worst) are:
-- `partition()`
-- `stable_partition()`
-- `nth_element()`
-- `partial_sort()`
-- `sort()`
-- `stable_sort()`
+The sorting algorithms do different jobs. Choose one that doesn't do more than you need: [alg.sorting](https://eel.is/c++draft/alg.sorting), [alg.partitions](https://eel.is/c++draft/alg.partitions)
+- `partition()`: Linear.
+- `stable_partition()`: Linear with enough extra memory, otherwise N log N.
+- `nth_element()`: Linear on average.
+- `partial_sort()`: N log M to sort the first M elements.
+- `sort()`: N log N.
+- `stable_sort()`: N log N with enough extra memory, otherwise N log² N.
 
 Many algorithms require containers to be sorted: [Meyers01](#Meyers01) §34
 - `binary_search()`
@@ -800,10 +825,12 @@ Many algorithms require containers to be sorted: [Meyers01](#Meyers01) §34
 - `set_difference()`
 - `set_symmetric_difference()`
 - `merge()`
-- `inplace_merge()`
+- `inplace_merge()` (sorted in two parts, one after the other)
 - `includes()`
 - `unique()` (not required but customary)
 - `unique_copy()` (not required but customary)
+
+The first four only require that the elements are partitioned with respect to the searched value, which they always are in a sorted range. [alg.binary.search.general](https://eel.is/c++draft/alg.binary.search.general)
 
 By default, binary_search assumes that a range is sorted by `less()`, so when this is not the case it must be passed the same comparison function that the container was sorted with.
 
@@ -974,11 +1001,11 @@ The same problem exists in a loop over something that belongs to a temporary obj
 - **Since C++23:** It's safe. The temporary object exists until the loop ends. [P2718](https://wg21.link/p2718)
 - **Until C++23:** The temporary object is destroyed before the first iteration. Store it in a variable before the loop.
 
-`views::filter` remembers its first element, which has some consequences:
+For a forward range, `views::filter` remembers the first matching position when `begin()` is called, which has some consequences:
 
 - Create it just before you use it, and don't change the container in between.
-- Take it as `auto&&` when you write a function for any view. It can't be read through a `const auto&`. The same goes for `drop_while`, `split` and `chunk_by`, and sometimes for `drop`.
-- Don't change an element so that it no longer matches the filter. If the filter then checks that element again, the behavior is undefined. [range.filter.iterator](https://eel.is/c++draft/range.filter.iterator)
+- Take views as `auto&&` in generic code. Don't assume that they can be read through a `const auto&`. That usually doesn't work for `filter`, `drop_while`, `split` and `chunk_by`, and not always for `drop`.
+- Don't change an element so that it no longer matches the filter. The behavior can be undefined. [range.filter.iterator](https://eel.is/c++draft/range.filter.iterator)
 
 A `filter` after a `transform` computes every element that matches twice: once to check it and once to read it. Filter first if you can.
 
